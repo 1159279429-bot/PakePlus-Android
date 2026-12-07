@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+  <title>图片网格等分 & 手绘标注</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="./css/cropper.min.css">
+  <script src="./js/cropper.min.js"></script>
+  <script>
+    tailwind.config = {
+      theme: { extend: {} }
+    }
+  </script>
+  <style type="text/tailwindcss">
+    @layer utilities {
+      .content-auto { content-visibility: auto; }
+      .cropper-wrap { max-height: 55vh; }
+      .btn-touch { min-height: 44px; }
+    }
+  </style>
+  <style>
+    * { -webkit-tap-highlight-color: transparent; }
+    #canvasWrap { touch-action: pan-y; }
+  </style>
+</head>
+<body class="bg-gray-100 p-3">
+  <div class="max-w-5xl mx-auto">
+    <h1 class="text-lg font-semibold mb-3">图片网格等分 & 手绘标注</h1>
+    <div class="bg-white rounded shadow p-3 mb-4 grid grid-cols-2 gap-3 items-center">
+      <button id="btnSelect" class="bg-blue-500 text-white px-3 py-3 rounded hover:bg-blue-600 btn-touch">选择图片</button>
+      <input type="file" id="fileInput" accept="image/*" class="hidden">
+
+      <div>
+        <label class="text-sm">横向等分</label>
+        <input id="colCount" type="number" min="1" value="3" class="w-full border rounded px-2 py-2">
+      </div>
+      <div>
+        <label class="text-sm">纵向等分</label>
+        <input id="rowCount" type="number" min="1" value="3" class="w-full border rounded px-2 py-2">
+      </div>
+
+      <div>
+        <label class="text-sm">线条颜色</label>
+        <input id="lineColor" type="color" value="#ff0000" class="w-full h-10 border rounded">
+      </div>
+      <div>
+        <label class="text-sm">线条粗细</label>
+        <input id="lineWidth" type="number" min="1" max="50" value="5" class="w-full border rounded px-2 py-2">
+      </div>
+
+      <div class="flex gap-2 col-span-2">
+        <button id="toolGrid" class="flex-1 bg-slate-700 text-white px-2 py-3 rounded text-sm btn-touch">网格模式</button>
+        <button id="toolDraw" class="flex-1 bg-slate-400 text-white px-2 py-3 rounded text-sm btn-touch">手绘模式</button>
+      </div>
+
+      <button id="btnUndo" class="bg-amber-500 text-white px-3 py-3 rounded hover:bg-amber-600 btn-touch">撤销</button>
+      <button id="btnClear" class="bg-gray-500 text-white px-3 py-3 rounded hover:bg-gray-600 btn-touch">清空手绘</button>
+      <button id="btnExport" class="col-span-2 bg-green-500 text-white px-3 py-3 rounded hover:bg-green-600 btn-touch">导出PNG</button>
+    </div>
+
+    <div id="cropModal" class="fixed inset-0 bg-black/70 z-50 hidden flex items-center justify-center p-3">
+      <div class="bg-white rounded p-3 w-full max-w-3xl">
+        <div class="cropper-wrap overflow-hidden mb-3">
+          <img id="cropImage" class="max-w-full">
+        </div>
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <span id="cropInfo" class="text-sm text-gray-600 w-full">等待裁剪</span>
+          <div class="flex gap-2 w-full justify-end">
+            <button id="cropCancel" class="px-3 py-2 border rounded btn-touch">取消</button>
+            <button id="cropUseFull" class="px-3 py-2 border rounded btn-touch">整图</button>
+            <button id="cropConfirm" class="bg-blue-500 text-white px-3 py-2 rounded btn-touch">确定裁剪</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="bg-white rounded shadow p-3">
+      <div id="canvasWrap" class="overflow-auto border border-gray-300">
+        <canvas id="mainCanvas"></canvas>
+      </div>
+      <div class="mt-2 text-sm text-gray-600" id="canvasInfo">等待导入图片</div>
+    </div>
+  </div>
+
+  <script>
+    let cropper = null;
+    let cropImg = null;
+    let canvas = document.getElementById('mainCanvas');
+    let ctx = canvas.getContext('2d');
+
+    let isDrawing = false;
+    let currentStroke = [];
+    let strokeList = [];
+    let activeTool = 'grid';
+
+    const fileInput = document.getElementById('fileInput');
+    const btnSelect = document.getElementById('btnSelect');
+    const cropModal = document.getElementById('cropModal');
+    const cropImage = document.getElementById('cropImage');
+    const cropConfirm = document.getElementById('cropConfirm');
+    const cropCancel = document.getElementById('cropCancel');
+    const cropUseFull = document.getElementById('cropUseFull');
+    const cropInfo = document.getElementById('cropInfo');
+    const canvasInfo = document.getElementById('canvasInfo');
+
+    const colCountInput = document.getElementById('colCount');
+    const rowCountInput = document.getElementById('rowCount');
+    const lineColorInput = document.getElementById('lineColor');
+    const lineWidthInput = document.getElementById('lineWidth');
+
+    const toolGridBtn = document.getElementById('toolGrid');
+    const toolDrawBtn = document.getElementById('toolDraw');
+    const btnUndo = document.getElementById('btnUndo');
+    const btnClear = document.getElementById('btnClear');
+    const btnExport = document.getElementById('btnExport');
+
+    btnSelect.onclick = () => fileInput.click();
+    fileInput.onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      openCropModal(url);
+    };
+
+    function openCropModal(imgSrc) {
+      if (cropper) { cropper.destroy(); cropper = null; }
+      cropImage.src = imgSrc;
+      cropModal.classList.remove('hidden');
+      cropImage.onload = () => {
+        cropper = new Cropper(cropImage, {
+          viewMode: 1,
+          autoCropArea: 0.9,
+          dragMode: 'crop',
+          crop: () => {
+            const box = cropper.getCropBoxData();
+            cropInfo.innerText = `裁剪框：${Math.round(box.width)} × ${Math.round(box.height)} px`;
+          }
+        });
+      };
+    }
+
+    cropCancel.onclick = () => {
+      cropModal.classList.add('hidden');
+      if (cropper) cropper.destroy();
+      cropper = null;
+    };
+    cropUseFull.onclick = () => {
+      if (!cropper) return;
+      const imgData = cropper.getImageData();
+      cropper.setCropBoxData({ left: 0, top: 0, width: imgData.naturalWidth, height: imgData.naturalHeight });
+    };
+    cropConfirm.onclick = async () => {
+      if (!cropper) return;
+      cropModal.classList.add('hidden');
+      cropper.getCroppedCanvas().toBlob((blob) => {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          cropImg = img;
+          strokeList = [];
+          renderAll();
+          canvasInfo.innerText = `裁剪后：${cropImg.width} × ${cropImg.height} px`;
+        };
+        img.src = url;
+      }, 'image/png');
+      cropper.destroy();
+      cropper = null;
+    };
+
+    toolGridBtn.onclick = () => {
+      activeTool = 'grid';
+      toolGridBtn.className = 'flex-1 bg-slate-700 text-white px-2 py-3 rounded text-sm btn-touch';
+      toolDrawBtn.className = 'flex-1 bg-slate-400 text-white px-2 py-3 rounded text-sm btn-touch';
+      canvasWrap.style.touchAction = 'pan-y';
+    };
+    toolDrawBtn.onclick = () => {
+      activeTool = 'draw';
+      toolGridBtn.className = 'flex-1 bg-slate-400 text-white px-2 py-3 rounded text-sm btn-touch';
+      toolDrawBtn.className = 'flex-1 bg-slate-700 text-white px-2 py-3 rounded text-sm btn-touch';
+      canvasWrap.style.touchAction = 'none';
+    };
+
+    function renderAll() {
+      if (!cropImg) return;
+      const w = cropImg.width;
+      const h = cropImg.height;
+      canvas.width = w;
+      canvas.height = h;
+      ctx.drawImage(cropImg, 0, 0, w, h);
+
+      const cols = Number(colCountInput.value) || 1;
+      const rows = Number(rowCountInput.value) || 1;
+      const color = lineColorInput.value;
+      const lw = Number(lineWidthInput.value) || 5;
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      for (let i = 1; i < cols; i++) {
+        const x = (w / cols) * i;
+        ctx.moveTo(x, 0); ctx.lineTo(x, h);
+      }
+      for (let i = 1; i < rows; i++) {
+        const y = (h / rows) * i;
+        ctx.moveTo(0, y); ctx.lineTo(w, y);
+      }
+      ctx.stroke();
+      drawStrokes();
+    }
+
+    function drawStrokes() {
+      const color = lineColorInput.value;
+      const lw = Number(lineWidthInput.value) || 5;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lw;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const stroke of strokeList) {
+        if (stroke.length < 2) continue;
+        ctx.beginPath();
+        ctx.moveTo(stroke[0].x, stroke[0].y);
+        for (let i = 1; i < stroke.length; i++) ctx.lineTo(stroke[i].x, stroke[i].y);
+        ctx.stroke();
+      }
+    }
+
+    function getPointFromEvent(e) {
+      const touch = e.touches ? e.touches[0] : e;
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      return {
+        x: (touch.clientX - rect.left) * scaleX,
+        y: (touch.clientY - rect.top) * scaleY
+      };
+    }
+
+    function startDraw(e) {
+      if (activeTool !== 'draw' || !cropImg) return;
+      e.preventDefault();
+      isDrawing = true;
+      currentStroke = [];
+      currentStroke.push(getPointFromEvent(e));
+    }
+    function moveDraw(e) {
+      if (!isDrawing || activeTool !== 'draw') return;
+      e.preventDefault();
+      const p = getPointFromEvent(e);
+      currentStroke.push(p);
+      renderAll();
+      ctx.strokeStyle = lineColorInput.value;
+      ctx.lineWidth = Number(lineWidthInput.value) || 5;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(currentStroke[0].x, currentStroke[0].y);
+      for (let i = 1; i < currentStroke.length; i++) ctx.lineTo(currentStroke[i].x, currentStroke[i].y);
+      ctx.stroke();
+    }
+    function endDraw() {
+      if (isDrawing && currentStroke.length > 0) strokeList.push(currentStroke);
+      isDrawing = false;
+      currentStroke = [];
+    }
+
+    canvas.onmousedown = startDraw;
+    canvas.onmousemove = moveDraw;
+    canvas.onmouseup = endDraw;
+    canvas.onmouseleave = endDraw;
+    canvas.ontouchstart = startDraw;
+    canvas.ontouchmove = moveDraw;
+    canvas.ontouchend = endDraw;
+    canvas.ontouchcancel = endDraw;
+
+    colCountInput.oninput = renderAll;
+    rowCountInput.oninput = renderAll;
+    lineColorInput.oninput = renderAll;
+    lineWidthInput.oninput = renderAll;
+
+    btnUndo.onclick = () => { strokeList.pop(); renderAll(); };
+    btnClear.onclick = () => { strokeList = []; renderAll(); };
+    btnExport.onclick = () => {
+      if (!cropImg) { alert('请先导入并裁剪图片'); return; }
+      const link = document.createElement('a');
+      link.download = '标注图片.png';
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+    };
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+        e.preventDefault();
+        strokeList.pop();
+        renderAll();
+      }
+    });
+  </script>
+</body>
+</html>
